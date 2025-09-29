@@ -11,35 +11,51 @@ function Find-UnassignedProfilesFromProcessedData {
     $unassignedProfiles = @()
     
     foreach ($profile in $Profiles) {
+        if ($null -eq $profile) { continue }
+
+        $profileObject = if ($profile -is [hashtable]) { [pscustomobject]$profile } else { $profile }
+
+        if ($profileObject.PSObject.Properties.Name -contains 'AssignmentType') {
+            if ([string]::IsNullOrWhiteSpace($profileObject.AssignmentType) -or $profileObject.AssignmentType -eq 'None') {
+                $unassignedProfiles += $profile
+            }
+            continue
+        }
+
         $hasAssignments = $false
-        
-        if ($profile.Scope) {
-            if ($profile.Type -eq "macOS Configuration Profile") {
-                # Check macOS assignments
-                if ($profile.Scope.AllComputers -or 
-                    $profile.Scope.Computers.Count -gt 0 -or 
-                    $profile.Scope.ComputerGroups.Count -gt 0 -or 
-                    $profile.Scope.Users.Count -gt 0 -or 
-                    $profile.Scope.UserGroups.Count -gt 0) {
+
+        if ($profileObject.Scope) {
+            if ($profileObject.Type -eq "macOS Configuration Profile") {
+                if ($profileObject.Scope.AllComputers -or
+                    $profileObject.Scope.Computers.Count -gt 0 -or
+                    $profileObject.Scope.ComputerGroups.Count -gt 0 -or
+                    $profileObject.Scope.Users.Count -gt 0 -or
+                    $profileObject.Scope.UserGroups.Count -gt 0) {
                     $hasAssignments = $true
                 }
-            } elseif ($profile.Type -eq "Mobile Device Configuration Profile") {
-                # Check mobile device assignments
-                if ($profile.Scope.AllMobileDevices -or 
-                    $profile.Scope.MobileDevices.Count -gt 0 -or 
-                    $profile.Scope.MobileDeviceGroups.Count -gt 0 -or 
-                    $profile.Scope.Users.Count -gt 0 -or 
-                    $profile.Scope.UserGroups.Count -gt 0) {
+            } elseif ($profileObject.Type -eq "Mobile Device Configuration Profile") {
+                if ($profileObject.Scope.AllMobileDevices -or
+                    $profileObject.Scope.MobileDevices.Count -gt 0 -or
+                    $profileObject.Scope.MobileDeviceGroups.Count -gt 0 -or
+                    $profileObject.Scope.Users.Count -gt 0 -or
+                    $profileObject.Scope.UserGroups.Count -gt 0) {
                     $hasAssignments = $true
                 }
             }
         }
-        
+
         if (-not $hasAssignments) {
+            $profileId = if ($profileObject.PSObject.Properties.Name -contains 'Id') { $profileObject.Id } elseif ($profileObject.PSObject.Properties.Name -contains 'ID') { $profileObject.ID } else { $null }
+            $profileType = if ($profileObject.Type) { $profileObject.Type } else { 'Configuration Profile' }
+
             $unassignedProfiles += @{
-                Id   = $profile.Id
-                Name = $profile.Name
-                Type = $profile.Type
+                Id             = $profileId
+                ID             = $profileId
+                Name           = $profileObject.Name
+                Type           = $profileType
+                AssignmentType = 'None'
+                AssignedTo     = 'Not Assigned'
+                Exclusions     = ''
             }
         }
     }

@@ -240,6 +240,93 @@ foreach ($function in $Functions) {
     }
 }
 
+# Helper utilities ----------------------------------------------------------
+function Get-TrimmedList {
+    param (
+        [Parameter(Mandatory = $true)]
+        [string]$Value,
+
+        [Parameter(Mandatory = $true)]
+        [string]$InputName
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        throw "Value for '$InputName' cannot be empty."
+    }
+
+    $items = $Value -split ',' | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+
+    if (-not $items) {
+        throw "Value for '$InputName' cannot be empty."
+    }
+
+    return $items
+}
+
+function Get-ExportPath {
+    param (
+        [string]$RequestedPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$DefaultFileName,
+
+        [string]$DefaultFolder
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($RequestedPath)) {
+        return $RequestedPath
+    }
+
+    $timestamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $fileName = if ($DefaultFileName -match '{timestamp}') {
+        $DefaultFileName -replace '{timestamp}', $timestamp
+    } else {
+        $nameWithoutExtension = [System.IO.Path]::GetFileNameWithoutExtension($DefaultFileName)
+        $extension = [System.IO.Path]::GetExtension($DefaultFileName)
+        if ([string]::IsNullOrWhiteSpace($nameWithoutExtension)) {
+            "Export_$timestamp$extension"
+        } else {
+            "$nameWithoutExtension`_$timestamp$extension"
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($DefaultFolder)) {
+        $DefaultFolder = (Get-Location).Path
+    }
+
+    return Join-Path -Path $DefaultFolder -ChildPath $fileName
+}
+
+function Resolve-RequiredList {
+    param (
+        [string]$RawValue,
+
+        [Parameter(Mandatory = $true)]
+        [string]$InputName,
+
+        [string]$Context
+    )
+
+    if ([string]::IsNullOrWhiteSpace($RawValue)) {
+        $contextMessage = if ([string]::IsNullOrWhiteSpace($Context)) {
+            ''
+        } else {
+            " when using $Context"
+        }
+
+        Write-Host "ERROR: $InputName parameter is required$contextMessage." -ForegroundColor Red
+        exit 1
+    }
+
+    try {
+        return Get-TrimmedList -Value $RawValue -InputName $InputName
+    } catch {
+        $message = if ($_.Exception) { $_.Exception.Message } else { $_.ToString() }
+        Write-Host "ERROR: $message" -ForegroundColor Red
+        exit 1
+    }
+}
+
 # Script configuration hashtable (will be populated from config.ps1 or user input)
 $script:Config = @{
     BaseUrl      = ""
@@ -265,32 +352,28 @@ if ($parameterMode) {
     switch ($selectedOption) {
         '1' {
             # Check Computer Assignments
-            if ([string]::IsNullOrWhiteSpace($ComputerNames)) {
-                Write-Host "ERROR: ComputerNames parameter is required when using -CheckComputer" -ForegroundColor Red
-                exit 1
-            }
-            
-            $computers = $ComputerNames -split ','
+            $computers = Resolve-RequiredList -RawValue $ComputerNames -InputName 'ComputerNames' -Context '-CheckComputer'
             $allAssignments = @()
-            
+
             foreach ($computerName in $computers) {
-                $computerName = $computerName.Trim()
                 Write-Host "`nSearching for computer: $computerName" -ForegroundColor Cyan
-                
+
                 $computer = Get-JamfComputer -ComputerName $computerName
-                
-                if ($computer) {
-                    $assignments = Get-ComputerAssignments -Computer $computer
-                    Show-ComputerAssignments -Assignments $assignments
-                    $allAssignments += $assignments
-                } else {
+
+                if (-not $computer) {
                     Write-Host "Computer '$computerName' not found!" -ForegroundColor Red
+                    continue
                 }
+
+                $assignments = Get-ComputerAssignments -Computer $computer
+                Show-ComputerAssignments -Assignments $assignments
+                $allAssignments += $assignments
             }
-            
+
             # Export if requested
             if ($ExportToCSV -and $allAssignments.Count -gt 0) {
-                Export-AssignmentsToCSV -Assignments $allAssignments -FilePath $ExportPath
+                $path = Get-ExportPath -RequestedPath $ExportPath -DefaultFileName 'ComputerAssignments_{timestamp}.csv'
+                Export-AssignmentsToCSV -Assignments $allAssignments -FilePath $path
             }
         }
         '2' {
@@ -299,19 +382,6 @@ if ($parameterMode) {
         }
         '3' {
             # Check Group Assignments
-            if ([string]::IsNullOrWhiteSpace($GroupNames)) {
-                if (-not $parameterMode) {
-                    Write-Host "`nEnter group name(s) to check (comma-separated for multiple):" -ForegroundColor Cyan
-                    $GroupNames = Read-Host
-                }
-                
-                if ([string]::IsNullOrWhiteSpace($GroupNames)) {
-                    Write-Host "ERROR: Group name(s) required" -ForegroundColor Red
-                    if ($parameterMode) { exit 1 }
-                    continue
-                }
-            }
-            
             # Ask for group type if not in parameter mode
             $groupType = "Computer"
             if (-not $parameterMode) {
@@ -324,64 +394,58 @@ if ($parameterMode) {
                     $groupType = "MobileDevice"
                 }
             }
-            
-            $groups = $GroupNames -split ','
+
+            $groups = Resolve-RequiredList -RawValue $GroupNames -InputName 'GroupNames' -Context '-CheckGroup'
             $allAssignments = @()
-            
+
             foreach ($groupName in $groups) {
-                $groupName = $groupName.Trim()
                 Write-Host "`nAnalyzing group: $groupName ($groupType)" -ForegroundColor Cyan
-                
+
                 $assignments = Get-GroupAssignments -GroupName $groupName -GroupType $groupType
-                
-                if ($assignments) {
-                    Show-GroupAssignments -Assignments $assignments
-                    $allAssignments += $assignments
-                } else {
+
+                if (-not $assignments) {
                     Write-Host "Failed to analyze group '$groupName'" -ForegroundColor Red
+                    continue
                 }
+
+                Show-GroupAssignments -Assignments $assignments
+                $allAssignments += $assignments
             }
-            
+
             # Export if requested
             if ($ExportToCSV -and $allAssignments.Count -gt 0) {
-                if ([string]::IsNullOrWhiteSpace($ExportPath)) {
-                    $ExportPath = ".\GroupAssignments_$(Get-Date -Format 'yyyyMMdd_HHmmss').csv"
-                }
-                Export-GroupAssignmentsToCSV -Assignments $allAssignments -FilePath $ExportPath
+                $path = Get-ExportPath -RequestedPath $ExportPath -DefaultFileName 'GroupAssignments_{timestamp}.csv'
+                Export-GroupAssignmentsToCSV -Assignments $allAssignments -FilePath $path
             }
-            
+
             if (-not $parameterMode) {
                 Read-Host "`nPress Enter to continue"
             }
         }
         '4' {
             # Check Mobile Device Assignments
-            if ([string]::IsNullOrWhiteSpace($MobileDeviceNames)) {
-                Write-Host "ERROR: MobileDeviceNames parameter is required when using -CheckMobileDevice" -ForegroundColor Red
-                exit 1
-            }
-            
-            $mobileDevices = $MobileDeviceNames -split ','
+            $mobileDevices = Resolve-RequiredList -RawValue $MobileDeviceNames -InputName 'MobileDeviceNames' -Context '-CheckMobileDevice'
             $allAssignments = @()
-            
+
             foreach ($mobileDeviceName in $mobileDevices) {
-                $mobileDeviceName = $mobileDeviceName.Trim()
                 Write-Host "`nSearching for mobile device: $mobileDeviceName" -ForegroundColor Cyan
-                
+
                 $mobileDevice = Get-JamfMobileDevice -MobileDeviceName $mobileDeviceName
-                
-                if ($mobileDevice) {
-                    $assignments = Get-MobileDeviceAssignments -MobileDevice $mobileDevice
-                    Show-MobileDeviceAssignments -Assignments $assignments
-                    $allAssignments += $assignments
-                } else {
+
+                if (-not $mobileDevice) {
                     Write-Host "Mobile device '$mobileDeviceName' not found!" -ForegroundColor Red
+                    continue
                 }
+
+                $assignments = Get-MobileDeviceAssignments -MobileDevice $mobileDevice
+                Show-MobileDeviceAssignments -Assignments $assignments
+                $allAssignments += $assignments
             }
-            
+
             # Export if requested
             if ($ExportToCSV -and $allAssignments.Count -gt 0) {
-                Export-MobileDeviceAssignmentsToCSV -Assignments $allAssignments -FilePath $ExportPath
+                $path = Get-ExportPath -RequestedPath $ExportPath -DefaultFileName 'MobileDeviceAssignments_{timestamp}.csv'
+                Export-MobileDeviceAssignmentsToCSV -Assignments $allAssignments -FilePath $path
             }
         }
         '5' {
@@ -395,47 +459,39 @@ if ($parameterMode) {
         '7' {
             # Show All Policies
             $allPolicies = Show-AllPolicies -IncludeDisabled:$false
-            
+
             if ($ExportToCSV) {
-                if ([string]::IsNullOrWhiteSpace($ExportPath)) {
-                    $ExportPath = "$env:temp\JamfAllPolicies_$(Get-Date -Format 'yyyyMMdd_HHmmss').csv"
-                }
-                Export-PoliciesToCSV -Policies $allPolicies -FilePath $ExportPath
+                $path = Get-ExportPath -RequestedPath $ExportPath -DefaultFileName 'JamfAllPolicies_{timestamp}.csv' -DefaultFolder $env:temp
+                Export-PoliciesToCSV -Policies $allPolicies -FilePath $path
             }
         }
         '8' {
             # Show All Profiles
             $allProfiles = Show-AllProfiles
-            
+
             if ($ExportToCSV) {
-                if ([string]::IsNullOrWhiteSpace($ExportPath)) {
-                    $ExportPath = "$env:temp\JamfAllProfiles_$(Get-Date -Format 'yyyyMMdd_HHmmss').csv"
-                }
-                Export-ProfilesToCSV -Profiles $allProfiles -FilePath $ExportPath
+                $path = Get-ExportPath -RequestedPath $ExportPath -DefaultFileName 'JamfAllProfiles_{timestamp}.csv' -DefaultFolder $env:temp
+                Export-ProfilesToCSV -Profiles $allProfiles -FilePath $path
             }
         }
         '9' {
             # Find Unassigned Policies
             $unassignedPolicies = Find-UnassignedPolicies
-            
+
             if ($ExportToCSV -and $unassignedPolicies.Count -gt 0) {
-                if ([string]::IsNullOrWhiteSpace($ExportPath)) {
-                    $ExportPath = "$env:temp\JamfUnassignedPolicies_$(Get-Date -Format 'yyyyMMdd_HHmmss').csv"
-                }
-                $unassignedPolicies | Export-Csv -Path $ExportPath -NoTypeInformation -Force
-                Write-Host "Exported to: $ExportPath" -ForegroundColor Green
+                $path = Get-ExportPath -RequestedPath $ExportPath -DefaultFileName 'JamfUnassignedPolicies_{timestamp}.csv' -DefaultFolder $env:temp
+                $unassignedPolicies | Export-Csv -Path $path -NoTypeInformation -Force
+                Write-Host "Exported to: $path" -ForegroundColor Green
             }
         }
         '10' {
             # Find Unassigned Profiles
             $unassignedProfiles = Find-UnassignedProfiles
-            
+
             if ($ExportToCSV -and $unassignedProfiles.Count -gt 0) {
-                if ([string]::IsNullOrWhiteSpace($ExportPath)) {
-                    $ExportPath = "$env:temp\JamfUnassignedProfiles_$(Get-Date -Format 'yyyyMMdd_HHmmss').csv"
-                }
-                $unassignedProfiles | Export-Csv -Path $ExportPath -NoTypeInformation -Force
-                Write-Host "Exported to: $ExportPath" -ForegroundColor Green
+                $path = Get-ExportPath -RequestedPath $ExportPath -DefaultFileName 'JamfUnassignedProfiles_{timestamp}.csv' -DefaultFolder $env:temp
+                $unassignedProfiles | Export-Csv -Path $path -NoTypeInformation -Force
+                Write-Host "Exported to: $path" -ForegroundColor Green
             }
         }
         '11' {
@@ -444,10 +500,8 @@ if ($parameterMode) {
         }
         '12' {
             # Generate HTML Report
-            if ([string]::IsNullOrWhiteSpace($ExportPath)) {
-                $ExportPath = "$env:temp\JamfAssignmentReport_$(Get-Date -Format 'yyyyMMdd_HHmmss').html"
-            }
-            Export-JamfHTMLReport -FilePath $ExportPath
+            $path = Get-ExportPath -RequestedPath $ExportPath -DefaultFileName 'JamfAssignmentReport_{timestamp}.html' -DefaultFolder $env:temp
+            Export-JamfHTMLReport -FilePath $path
         }
     }
 } else {
@@ -468,7 +522,8 @@ if ($parameterMode) {
                     $export = Read-Host "`nExport to CSV? (y/n)"
                     if ($export -eq 'y') {
                         $path = Read-Host "Enter export path (e.g., C:\Reports\assignments.csv)"
-                        Export-AssignmentsToCSV -Assignments @($assignments) -FilePath $path
+                        $resolvedPath = Get-ExportPath -RequestedPath $path -DefaultFileName 'ComputerAssignments_{timestamp}.csv'
+                        Export-AssignmentsToCSV -Assignments @($assignments) -FilePath $resolvedPath
                     }
                 } else {
                     Write-Host "Computer not found!" -ForegroundColor Red
@@ -496,7 +551,8 @@ if ($parameterMode) {
                     $export = Read-Host "`nExport to CSV? (y/n)"
                     if ($export -eq 'y') {
                         $path = Read-Host "Enter export path (e.g., C:\Reports\mobile-assignments.csv)"
-                        Export-MobileDeviceAssignmentsToCSV -Assignments @($assignments) -FilePath $path
+                        $resolvedPath = Get-ExportPath -RequestedPath $path -DefaultFileName 'MobileDeviceAssignments_{timestamp}.csv'
+                        Export-MobileDeviceAssignmentsToCSV -Assignments @($assignments) -FilePath $resolvedPath
                     }
                 } else {
                     Write-Host "Mobile device not found!" -ForegroundColor Red
@@ -546,48 +602,52 @@ if ($parameterMode) {
                 $export = Read-Host "`nExport to CSV? (y/n)"
                 if ($export -eq 'y') {
                     $path = Read-Host "Enter export path (e.g., C:\Reports\policies.csv)"
-                    Export-PoliciesToCSV -Policies $allPolicies -FilePath $path
+                    $resolvedPath = Get-ExportPath -RequestedPath $path -DefaultFileName 'JamfAllPolicies_{timestamp}.csv' -DefaultFolder $env:temp
+                    Export-PoliciesToCSV -Policies $allPolicies -FilePath $resolvedPath
                 }
-                
+
                 Read-Host "`nPress Enter to continue"
             }
             '8' {
                 # Show All Profiles
                 $allProfiles = Show-AllProfiles
-                
+
                 $export = Read-Host "`nExport to CSV? (y/n)"
                 if ($export -eq 'y') {
                     $path = Read-Host "Enter export path (e.g., C:\Reports\profiles.csv)"
-                    Export-ProfilesToCSV -Profiles $allProfiles -FilePath $path
+                    $resolvedPath = Get-ExportPath -RequestedPath $path -DefaultFileName 'JamfAllProfiles_{timestamp}.csv' -DefaultFolder $env:temp
+                    Export-ProfilesToCSV -Profiles $allProfiles -FilePath $resolvedPath
                 }
-                
+
                 Read-Host "`nPress Enter to continue"
             }
             '9' {
                 # Find Unassigned Policies
                 $unassignedPolicies = Find-UnassignedPolicies
-                
+
                 if ($unassignedPolicies.Count -gt 0) {
                     $export = Read-Host "`nExport to CSV? (y/n)"
                     if ($export -eq 'y') {
                         $path = Read-Host "Enter export path (e.g., C:\Reports\unassigned-policies.csv)"
-                        $unassignedPolicies | Export-Csv -Path $path -NoTypeInformation -Force
-                        Write-Host "Exported to: $path" -ForegroundColor Green
+                        $resolvedPath = Get-ExportPath -RequestedPath $path -DefaultFileName 'JamfUnassignedPolicies_{timestamp}.csv' -DefaultFolder $env:temp
+                        $unassignedPolicies | Export-Csv -Path $resolvedPath -NoTypeInformation -Force
+                        Write-Host "Exported to: $resolvedPath" -ForegroundColor Green
                     }
                 }
-                
+
                 Read-Host "`nPress Enter to continue"
             }
             '10' {
                 # Find Unassigned Profiles
                 $unassignedProfiles = Find-UnassignedProfiles
-                
+
                 if ($unassignedProfiles.Count -gt 0) {
                     $export = Read-Host "`nExport to CSV? (y/n)"
                     if ($export -eq 'y') {
                         $path = Read-Host "Enter export path (e.g., C:\Reports\unassigned-profiles.csv)"
-                        $unassignedProfiles | Export-Csv -Path $path -NoTypeInformation -Force
-                        Write-Host "Exported to: $path" -ForegroundColor Green
+                        $resolvedPath = Get-ExportPath -RequestedPath $path -DefaultFileName 'JamfUnassignedProfiles_{timestamp}.csv' -DefaultFolder $env:temp
+                        $unassignedProfiles | Export-Csv -Path $resolvedPath -NoTypeInformation -Force
+                        Write-Host "Exported to: $resolvedPath" -ForegroundColor Green
                     }
                 }
                 
@@ -601,10 +661,8 @@ if ($parameterMode) {
             '12' {
                 # Generate HTML Report
                 $ExportPath = Read-Host "Enter export path for HTML report (e.g., C:\Reports\jamf-report.html)"
-                if ([string]::IsNullOrWhiteSpace($ExportPath)) {
-                    $ExportPath = ".\JamfAssignmentReport_$(Get-Date -Format 'yyyyMMdd_HHmmss').html"
-                }
-                Export-JamfHTMLReport -FilePath $ExportPath
+                $resolvedPath = Get-ExportPath -RequestedPath $ExportPath -DefaultFileName 'JamfAssignmentReport_{timestamp}.html' -DefaultFolder $env:temp
+                Export-JamfHTMLReport -FilePath $resolvedPath
 
                 Read-Host "`nPress Enter to continue"
             }
