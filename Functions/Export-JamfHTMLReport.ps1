@@ -4,6 +4,47 @@ function Export-JamfHTMLReport {
         [string]$FilePath
     )
 
+    function Get-BadgeClass {
+        param (
+            [string]$AssignmentType
+        )
+
+        switch ($AssignmentType) {
+            'All Computers'      { 'badge-all-computers' }
+            'Computer Group'     { 'badge-computer-group' }
+            'Computer'           { 'badge-computer' }
+            'Mobile Device Group'{ 'badge-mobile-device-group' }
+            'User Group'         { 'badge-user-group' }
+            'User'               { 'badge-user' }
+            'Building'           { 'badge-building' }
+            'Exclude'            { 'badge-exclude' }
+            default              { 'badge-none' }
+        }
+    }
+
+    function Get-DisplayData {
+        param (
+            [Parameter(Mandatory = $true)]
+            [object]$Resource
+        )
+
+        $resourceObject = if ($Resource -is [hashtable]) { [pscustomobject]$Resource } else { $Resource }
+
+        $assignmentType = if ([string]::IsNullOrWhiteSpace($resourceObject.AssignmentType)) { 'None' } else { $resourceObject.AssignmentType }
+        $assignedTo = if ([string]::IsNullOrWhiteSpace($resourceObject.AssignedTo)) { 'Not Assigned' } else { $resourceObject.AssignedTo }
+        $exclusions = if ([string]::IsNullOrWhiteSpace($resourceObject.Exclusions)) { 'None' } else { $resourceObject.Exclusions }
+
+        return [pscustomobject]@{
+            Name              = if ($resourceObject.Name) { Escape-Html $resourceObject.Name } else { '[Unknown]' }
+            Type              = if ($resourceObject.Type) { Escape-Html $resourceObject.Type } else { '[Unknown]' }
+            AssignmentType    = Escape-Html $assignmentType
+            AssignmentTypeRaw = $assignmentType
+            AssignedTo        = Escape-Html $assignedTo
+            Exclusions        = Escape-Html $exclusions
+            Enabled           = if ($null -ne $resourceObject.Enabled) { [System.Convert]::ToBoolean($resourceObject.Enabled) } else { $null }
+        }
+    }
+
     # HTML template with placeholders for JAMF-specific content
     $htmlTemplate = @"
 <!DOCTYPE html>
@@ -352,23 +393,25 @@ function Export-JamfHTMLReport {
     <script src="https://cdn.datatables.net/buttons/2.2.2/js/buttons.html5.min.js"></script>
     <script>
         jQuery(document).ready(function() {
-            // Initialize DataTables
-            var tables = jQuery('.policy-table').DataTable({
-                dom: 'Blfrtip',
-                buttons: [
-                    'copyHtml5',
-                    'excelHtml5',
-                    'csvHtml5'
-                ],
-                pageLength: 10,
-                lengthMenu: [[10, 25, 50, -1], [10, 25, 50, "All"]],
-                ordering: false,
-                columnDefs: [
-                    {
-                        targets: '_all',
-                        orderable: false
-                    }
-                ]
+            // Initialize DataTables per table instance
+            jQuery('.policy-table').each(function() {
+                jQuery(this).DataTable({
+                    dom: 'Blfrtip',
+                    buttons: [
+                        'copyHtml5',
+                        'excelHtml5',
+                        'csvHtml5'
+                    ],
+                    pageLength: 10,
+                    lengthMenu: [[10, 25, 50, -1], [10, 25, 50, "All"]],
+                    ordering: false,
+                    columnDefs: [
+                        {
+                            targets: '_all',
+                            orderable: false
+                        }
+                    ]
+                });
             });
 
             // Assignment Type Filter
@@ -483,23 +526,26 @@ function Export-JamfHTMLReport {
         }
     }
 
-    # Find unassigned resources
+    $allResources = @($jamfResources.Policies + $jamfResources.ConfigurationProfiles + $jamfResources.MobileDeviceConfigurationProfiles)
+    $allProfiles = @($jamfResources.ConfigurationProfiles + $jamfResources.MobileDeviceConfigurationProfiles)
+
+    # Find unassigned resources using processed assignment data
     Write-Host "Finding unassigned policies..." -ForegroundColor Yellow
     $jamfResources.UnassignedPolicies = Find-UnassignedPoliciesFromProcessedData -Policies $jamfResources.Policies
 
     Write-Host "Finding unassigned profiles..." -ForegroundColor Yellow
-    $jamfResources.UnassignedProfiles = Find-UnassignedProfilesFromProcessedData -Profiles $jamfResources.ConfigurationProfiles
+    $jamfResources.UnassignedProfiles = Find-UnassignedProfilesFromProcessedData -Profiles $allProfiles
 
     # Generate summary statistics
     $summaryStats = @{
         TotalPolicies = $jamfResources.Policies.Count
-        TotalProfiles = $jamfResources.ConfigurationProfiles.Count + $jamfResources.MobileDeviceConfigurationProfiles.Count
-        AllComputers  = ($jamfResources.Policies + $jamfResources.ConfigurationProfiles + $jamfResources.MobileDeviceConfigurationProfiles | Where-Object { $_.AssignmentType -eq "All Computers" }).Count
-        ComputerGroup = ($jamfResources.Policies + $jamfResources.ConfigurationProfiles + $jamfResources.MobileDeviceConfigurationProfiles | Where-Object { $_.AssignmentType -eq "Computer Group" }).Count
-        UserGroup     = ($jamfResources.Policies + $jamfResources.ConfigurationProfiles + $jamfResources.MobileDeviceConfigurationProfiles | Where-Object { $_.AssignmentType -eq "User Group" }).Count
-        Computer      = ($jamfResources.Policies + $jamfResources.ConfigurationProfiles + $jamfResources.MobileDeviceConfigurationProfiles | Where-Object { $_.AssignmentType -eq "Computer" }).Count
-        User          = ($jamfResources.Policies + $jamfResources.ConfigurationProfiles + $jamfResources.MobileDeviceConfigurationProfiles | Where-Object { $_.AssignmentType -eq "User" }).Count
-        Unassigned    = ($jamfResources.Policies + $jamfResources.ConfigurationProfiles + $jamfResources.MobileDeviceConfigurationProfiles | Where-Object { $_.AssignmentType -eq "None" }).Count
+        TotalProfiles = $allProfiles.Count
+        AllComputers  = ($allResources | Where-Object { $_.AssignmentType -eq "All Computers" }).Count
+        ComputerGroup = ($allResources | Where-Object { $_.AssignmentType -eq "Computer Group" }).Count
+        UserGroup     = ($allResources | Where-Object { $_.AssignmentType -eq "User Group" }).Count
+        Computer      = ($allResources | Where-Object { $_.AssignmentType -eq "Computer" }).Count
+        User          = ($allResources | Where-Object { $_.AssignmentType -eq "User" }).Count
+        Unassigned    = $jamfResources.UnassignedPolicies.Count + $jamfResources.UnassignedProfiles.Count
     }
 
     $categories = @(
@@ -521,47 +567,47 @@ function Export-JamfHTMLReport {
 
         $tabHeaders += @"
 <li class='nav-item' role='presentation'>
-    <button class='nav-link$(if($isActive -and $category.Key -ne 'all'){ ' active' } else { '' })'
+    <button class='nav-link$(if($isActive){ ' active' } else { '' })'
             id='$categoryId-tab'
             data-bs-toggle='tab'
             data-bs-target='#$categoryId'
             type='button'
             role='tab'
             aria-controls='$categoryId'
-            aria-selected='$(if($isActive -and $category.Key -ne 'all'){ 'true' } else { 'false' })'>
+            aria-selected='$(if($isActive){ 'true' } else { 'false' })'>
         $($category.Name)
     </button>
 </li>
 "@
 
         if ($category.Key -eq 'all') {
-            $allTableRows = foreach ($cat in $categories | Where-Object { $_.Key -ne 'all' -and $_.Key -notlike 'Unassigned*' }) {
+            $allTableRows = @()
+            foreach ($cat in $categories | Where-Object { $_.Key -ne 'all' -and $_.Key -notlike 'Unassigned*' }) {
                 if ($jamfResources.ContainsKey($cat.Key)) {
-                    $categoryResources = $jamfResources[$cat.Key]
-                    if ($categoryResources) {
-                        foreach ($resource in $categoryResources) {
-                            $badgeClass = switch ($resource.AssignmentType) {
-                                'All Computers' { 'badge-all-computers' }
-                                'Computer Group' { 'badge-computer-group' }
-                                'Computer' { 'badge-computer' }
-                                'Mobile Device Group' { 'badge-mobile-device-group' }
-                                'User Group' { 'badge-user-group' }
-                                'User' { 'badge-user' }
-                                'Building' { 'badge-building' }
-                                'Exclude' { 'badge-exclude' }
-                                default { 'badge-none' }
-                            }
-                            "<tr>
-                                <td>$($resource.Name)</td>
-                                <td>$($resource.Type)</td>
-                                <td><span class='badge $badgeClass'>$($resource.AssignmentType)</span></td>
-                                <td>$($resource.AssignedTo)</td>
-                                <td>$($resource.Exclusions)</td>
-                            </tr>"
-                        }
+                    foreach ($resource in $jamfResources[$cat.Key]) {
+                        $display = Get-DisplayData -Resource $resource
+                        $badgeClass = Get-BadgeClass -AssignmentType $display.AssignmentTypeRaw
+                        $allTableRows += @"
+                <tr>
+                    <td>$($display.Name)</td>
+                    <td>$($display.Type)</td>
+                    <td><span class='badge $badgeClass'>$($display.AssignmentType)</span></td>
+                    <td>$($display.AssignedTo)</td>
+                    <td>$($display.Exclusions)</td>
+                </tr>
+"@
                     }
                 }
             }
+
+            if (-not $allTableRows -or $allTableRows.Count -eq 0) {
+                $allTableRows = @(@"
+                <tr>
+                    <td colspan='5' class='text-center text-muted'>No policies or profiles found</td>
+                </tr>
+"@)
+            }
+
             $tabContent += @"
 <div class='tab-pane fade$(if($isActive){ ' show active' } else { '' })'
      id='$categoryId'
@@ -586,46 +632,52 @@ function Export-JamfHTMLReport {
 </div>
 "@
         } else {
-            $tableRows = ""
+            $tableRows = @()
             if ($jamfResources.ContainsKey($category.Key)) {
-                $currentCategoryResources = $jamfResources[$category.Key]
-                if ($currentCategoryResources) {
-                    $tableRows = foreach ($resource in $currentCategoryResources) {
-                        $badgeClass = switch ($resource.AssignmentType) {
-                            'All Computers' { 'badge-all-computers' }
-                            'Computer Group' { 'badge-computer-group' }
-                            'Computer' { 'badge-computer' }
-                            'Mobile Device Group' { 'badge-mobile-device-group' }
-                            'User Group' { 'badge-user-group' }
-                            'User' { 'badge-user' }
-                            'Building' { 'badge-building' }
-                            'Exclude' { 'badge-exclude' }
-                            default { 'badge-none' }
-                        }
-                        
-                        # Add enabled column for policies
-                        if ($resource.Type -eq "Policy") {
-                            "<tr>
-                                <td>$($resource.Name)</td>
-                                <td><span class='badge $badgeClass'>$($resource.AssignmentType)</span></td>
-                                <td>$($resource.AssignedTo)</td>
-                                <td>$($resource.Exclusions)</td>
-                                <td>$(if($resource.Enabled -eq 'true') { '<span class="badge bg-success">Enabled</span>' } else { '<span class="badge bg-secondary">Disabled</span>' })</td>
-                            </tr>"
-                        } else {
-                            "<tr>
-                                <td>$($resource.Name)</td>
-                                <td><span class='badge $badgeClass'>$($resource.AssignmentType)</span></td>
-                                <td>$($resource.AssignedTo)</td>
-                                <td>$($resource.Exclusions)</td>
-                            </tr>"
-                        }
+                foreach ($resource in $jamfResources[$category.Key]) {
+                    $display = Get-DisplayData -Resource $resource
+                    $badgeClass = Get-BadgeClass -AssignmentType $display.AssignmentTypeRaw
+
+                    if ($resource.Type -eq "Policy") {
+                        $statusBadge = if ($display.Enabled) { "<span class='badge bg-success'>Enabled</span>" } else { "<span class='badge bg-secondary'>Disabled</span>" }
+                        $tableRows += @"
+                <tr>
+                    <td>$($display.Name)</td>
+                    <td><span class='badge $badgeClass'>$($display.AssignmentType)</span></td>
+                    <td>$($display.AssignedTo)</td>
+                    <td>$($display.Exclusions)</td>
+                    <td>$statusBadge</td>
+                </tr>
+"@
+                    } else {
+                        $tableRows += @"
+                <tr>
+                    <td>$($display.Name)</td>
+                    <td><span class='badge $badgeClass'>$($display.AssignmentType)</span></td>
+                    <td>$($display.AssignedTo)</td>
+                    <td>$($display.Exclusions)</td>
+                </tr>
+"@
                     }
                 }
             }
-            
-            # Determine table headers based on category
-            $tableHeaders = if ($category.Key -eq 'Policies') {
+
+            $hasPolicyStatusColumn = $category.Key -in @('Policies', 'UnassignedPolicies')
+            if (-not $tableRows -or $tableRows.Count -eq 0) {
+                $colspan = if ($hasPolicyStatusColumn) { 5 } else { 4 }
+                $emptyMessage = switch ($category.Key) {
+                    'UnassignedPolicies' { 'No unassigned policies found' }
+                    'UnassignedProfiles' { 'No unassigned profiles found' }
+                    default { 'No data available' }
+                }
+                $tableRows = @(@"
+                <tr>
+                    <td colspan='$colspan' class='text-center text-muted'>$emptyMessage</td>
+                </tr>
+"@)
+            }
+
+            $tableHeaders = if ($hasPolicyStatusColumn) {
                 "<tr>
                     <th>Name</th>
                     <th>Assignment Type</th>
@@ -641,7 +693,7 @@ function Export-JamfHTMLReport {
                     <th>Exclusions</th>
                 </tr>"
             }
-            
+
             $tabContent += @"
 <div class='tab-pane fade$(if($isActive -and $category.Key -ne 'all'){ ' show active' } else { '' })'
      id='$categoryId'
