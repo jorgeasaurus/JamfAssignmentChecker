@@ -41,7 +41,7 @@ function Export-JamfHTMLReport {
             AssignmentTypeRaw = $assignmentType
             AssignedTo        = Escape-Html $assignedTo
             Exclusions        = Escape-Html $exclusions
-            Enabled           = if ($null -ne $resourceObject.Enabled) { [bool]$resourceObject.Enabled } else { $null }
+            Enabled           = if ($null -ne $resourceObject.Enabled) { [System.Convert]::ToBoolean($resourceObject.Enabled) } else { $null }
         }
     }
 
